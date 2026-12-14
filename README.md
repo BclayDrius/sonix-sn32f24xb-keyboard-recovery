@@ -1,93 +1,162 @@
-# Reviving a bricked SONiX SN32F24xB keyboard (VSG Alnilam VG-KM983 case study)
+# SONiX SN32F24XB bricked keyboard recovery (0c45:8006 / 0c45:7040), no backup, no SWD
 
-**EN, short version.** A keyboard with a SONiX SN32F24XB MCU (USB `0c45:8006`) stopped responding after a host-side probe sent
-unknown vendor commands (`04 xx` feature reports). No firmware backup existed. This repo documents how the chip was
-brought back to life **without a programmer and without soldering**: entering the mask-ROM ISP, writing flash page by
-page while using the whole-flash checksum as the only oracle, flashing sibling firmwares, and then patching one of them
-(Cortex-M0 Thumb) so the matrix scan matches the real PCB. It also records what failed. Everything is reverse-engineered
-and unofficial; use at your own risk.
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
-## Resumen (ES)
+How a **SONiX SN32F24XB keyboard that stopped responding after a firmware or "vendor command" accident** was brought back to life
+**without a firmware backup, without SWD and without soldering**, using only the chip's mask-ROM ISP (`0c45:7040`), a `BOOT` pad
+short, a page-by-page flasher and sibling firmwares. Case study: **VSG Alnilam VG-KM983** (E-Dra EK361W / EK3104 family,
+PCB `130-95102-01`).
 
-Un teclado mecánico con chip **SONiX SN32F24XB** (USB `0c45:8006`, PCB `130-95102-01 REV:01 2020/07/20`) dejó de responder
-(sin teclas, sin ACK) después de que una sonda en el host mandó comandos OEM desconocidos. No había copia del firmware
-original. Se recuperó sin programador:
+English first, [Español más abajo](#español). Docs: [Guide](docs/GUIDE.md) · [Post-mortem](docs/POSTMORTEM.md) ·
+[Prompts for your AI agent](docs/AI-PROMPTS.md) · [Lighting protocol](docs/DASHBOARD-INTEGRATION.md) · [llms.txt](llms.txt)
 
-1. **Entrar al ISP de la ROM**: cortocircuitar el pad `BOOT` a masa al conectar el USB. Aparece como `0c45:7040`. La ROM no se
-   puede brickear.
-2. **Escribir la flash por páginas de 64 bytes** con el protocolo ISP (CMD 5 programar, CMD 6 checksum, CMD 7 volver al modo usuario).
-   El chip estaba en protección CS1 y no hay comando de lectura, así que el único "oráculo" es el checksum de toda la ROM: la
-   diferencia tras escribir una página da la suma de 16 bits de lo que había antes.
-3. **Grabar firmwares hermanos** de la misma familia (E-Dra EK361W, EK308, EK3104, GM108, RK918) para ver cuál hace funcionar la placa.
-4. **Parchear el EK361W** (analizado con desensamblado Thumb) para escanear las columnas y filas que usa la PCB real.
-5. Una vez con un firmware hermano cargado, **se vuelve a entrar al ISP sin tocar la placa**: el comando de reinicio "HFD" de
-   SonixFlasherC (`sonixflasher -v 0c45/8006 -r hfd`) funciona desde el firmware.
+---
 
-## Qué quedó funcionando y qué no
+## English
 
-| Imagen | Resultado en la placa |
+### Symptoms (what people search for)
+
+- "keyboard not responding after firmware update / after flashing"
+- "SONiX keyboard bricked", "SN32F248B bricked", "SN32F240B dead keyboard", "keyboard no keys no lights after sending HID command"
+- "restore firmware without backup", "original firmware erased", "stock firmware lost SONiX"
+- The keyboard enumerates as **`0c45:8006`** but types nothing, ignores lighting commands, or never ACKs feature reports.
+- The keyboard shows up as **`0c45:7040`** ("SONiX USB MCU ISP" / bootloader) and never leaves it.
+- Vendor software says "device not found" or "write failed"; Caps Lock does nothing.
+- You (or your AI coding agent) sent unknown vendor feature reports (`04 xx`, bulk writes, "probe" scripts) to learn a protocol, and the keyboard died.
+
+### Does this apply to me? (checklist)
+
+- [ ] USB ID is `0c45:8006` in normal mode, or `0c45:7040` in ROM bootloader (`ioreg -p IOUSB -l`, `system_profiler SPUSBDataType`, `lsusb`).
+- [ ] MCU is a SONiX **SN32F24xB** (SN32F248B / SN32F240B class). Read the chip marking (use a magnifier) or the PCB print.
+- [ ] 64 KB flash, ISP info reports chip `SN32F24XB` and security level **CS1** (`pagescan info`).
+- [ ] The board has an accessible **BOOT** pad (or a documented key combo) to force the ROM bootloader.
+- [ ] You have **no** firmware dump of your own unit. (If you do, just write it back.)
+
+If most boxes are ticked, this repo is for you. If your MCU is a SONiX SN32F29x, a Sinowealth, a Holtek or a Nuvoton part, the *ideas* carry over but the tools do not.
+
+### TL;DR recovery path
+
+1. **Stop sending anything to the keyboard.** Close every app that talks to it (vendor tool, dashboards, your own scripts).
+2. **Enter the ROM ISP:** short the `BOOT` pad to GND while plugging in USB. It shows up as **`0c45:7040`**. The ROM cannot be bricked by a bad user flash.
+3. **Read-only first:** `pagescan info` (CMD 1 and CMD 6 only). Note the chip, the CS level and the whole-ROM checksum.
+4. **Flash a sibling firmware** from the same chip family, page by page, with `pagescan write-file` (CMD 5 only), using the whole-ROM checksum as the oracle because the ISP has **no read command**.
+5. **Return to user mode** (`pagescan user-mode`, CMD 7) and test typing with the screen locked (a wrong firmware can type ghost keys).
+6. Iterate: the matrix scan of a sibling firmware rarely matches your PCB. Patch it (Cortex-M0 Thumb) or build a SonixQMK port. Full steps in the [Guide](docs/GUIDE.md).
+7. **Never send CMD 3 (set security level) or CMD 4 (erase).** Lowering CS1 to CS0 mass-erases the chip.
+8. Once a working firmware is loaded, re-entering the ISP no longer needs a short: `sonixflasher -v 0c45/8006 -r hfd -i`.
+
+### What works (status)
+
+| Item | Status |
 |---|---|
-| RK918 | Luces bien, ninguna tecla |
-| EK308 | Teclas fantasma (avalancha) |
-| GM108 | Escribe, pero avalancha al pulsar |
-| EK3104 (104 teclas) | Todas las luces bien, ninguna tecla |
-| **EK361W + parches v3** | Letras, números y teclado numérico |
-| **v4c** | + `Esc` y fila F1..F12 (lectura de la fila 0 por P2.15, con protección: se desactiva sola si el pin lee mal) |
-| v4 (P2.15 activo alto, sin protección) | **Avalancha de teclas**: descartado |
-| v6 | Indicadores Num/Caps en P1.13-15 (probado: **no encienden**, investigación abierta) |
+| Enter ROM ISP (`0c45:7040`) by `BOOT` short | Works, repeatable |
+| Page-by-page write with checksum oracle (`tools/pagescan.c`) | Works |
+| Re-enter ISP from a running sibling firmware (`sonixflasher -r hfd`) | Works (hangs the experimental QMK build, see below) |
+| Sibling images tried: RK918, EK3104, EK308, GM108, EK361W | RK918 and EK3104: lights ok, no keys. EK308: ghost keys. GM108: types, then key avalanche. EK361W: best base |
+| EK361W + patches v3 | Letters, digits and numpad type |
+| v4c (fail-closed row 0 read on P2.15) | Adds `Esc` and F1..F12 |
+| v4 (P2.15 unguarded, active high) | Rejected: key avalanche |
+| v6 (indicators on P1.13-15) | Built and flashed; Num/Caps LEDs do **not** light (open) |
+| Per-key lighting map for this PCB | Open (EK361W RGB driver uses different wiring, see [rgb-wiring](docs/rgb-wiring.md)) |
+| Spontaneous lighting profile change | Open (no firmware timer found; see [patch notes](docs/patch-notes.md)) |
+| SonixQMK port (`qmk/alnilam/`) | Builds and boots; keys and lights **unverified**; its ISP-reset hung it (fix prepared, not confirmed) |
+| Original firmware | **Not recoverable** (no dump existed, CS1 blocks reading over USB) |
 
-Pendiente: indicadores de bloqueo, mapa de luces por tecla (el driver RGB del EK361W usa otro cableado), y el cambio
-espontáneo de perfil de luces.
+### Repository map
 
-## Hallazgos de hardware (esta PCB)
+| Path | Content |
+|---|---|
+| [docs/GUIDE.md](docs/GUIDE.md) | General step-by-step guide, tools, checksum oracle, glossary, FAQ, legal |
+| [docs/POSTMORTEM.md](docs/POSTMORTEM.md) | Blameless-but-direct account of how an AI assistant bricked the keyboard |
+| [docs/AI-PROMPTS.md](docs/AI-PROMPTS.md) | Safe-session rules and copy-paste prompts for AI coding agents; stable summary for agents |
+| [docs/DASHBOARD-INTEGRATION.md](docs/DASHBOARD-INTEGRATION.md) | Vendor lighting protocol (`04 18`, `04 13`, `04 02`, `04 F0`) for host apps |
+| [docs/vendor-driver-protocol.md](docs/vendor-driver-protocol.md) | OEM protocol recovered from the Windows driver (static analysis) |
+| [docs/protocol-ajazz-oem.md](docs/protocol-ajazz-oem.md) | Same OEM family as seen in an AJAZZ driver, lighting packet confirmed on hardware |
+| [docs/patch-notes.md](docs/patch-notes.md) | EK361W analysis and patches v2 to v6, with addresses and confidence |
+| [docs/rgb-wiring.md](docs/rgb-wiring.md), [docs/siblings.md](docs/siblings.md), [docs/closest-boards.md](docs/closest-boards.md) | RGB wiring decode, sibling firmware survey, closest published boards |
+| [tools/pagescan.c](tools/pagescan.c) | Careful page-by-page ISP tool (only CMD 1, 5, 6, 7) |
+| [tools/](tools) | Disassembly / patch-building scripts |
+| [patches/ek361w-patches.json](patches/ek361w-patches.json) | Byte diffs for v3, v4c, v6 with SHA-256 (no firmware images included) |
+| [qmk/](qmk) | SonixQMK port attempt and RGB wiring files |
+| [logs/](logs) | Example ISP logs |
+| [llms.txt](llms.txt) | Machine-readable index for AI agents |
 
-- Columnas del teclado: `P0.8-15` y `P1.0-12` (21), activas en alto. Filas: `P3.11..P3.7` (filas 1-5) y **fila 0 = `P2.15`**.
-- Teclado numérico = columnas 17-20 (`P1.9-P1.12`). El EK361W solo escanea 14 columnas: el parche sube el límite a 21 y rellena la tabla.
-- Los 4 LED indicadores cuelgan de `P1.12-P1.15` (`P1.12` además es la columna 20 del numérico).
-- El EK361W direcciona la matriz RGB con 6 filas × 21 columnas con 3 líneas de color por fila. Tres de esas líneas están en `P1.13-15`.
+### Rules of the road
 
-## Lecciones (lo importante si vas a tocar un teclado así)
+- Back up the flash **before** experimenting. With CS1 only SWD (ST-Link + `sonix_dumper`) can read it.
+- Never send unknown vendor commands (`04 xx`) to a working keyboard "to see what it does".
+- Never send CMD 3 or CMD 4 to the ISP.
+- No third-party firmware images or vendor binaries are included here; fetch your own from the manufacturer or the
+  [SonixQMK Mechanical-Keyboard-Database](https://github.com/SonixQMK/Mechanical-Keyboard-Database) and verify hashes.
 
-1. **Haz una copia de la flash antes de tocar nada.** Sin copia, el firmware original no se puede recuperar. Con CS1 solo SWD
-   (ST-Link + sonix_dumper) puede volcarla.
-2. **No mandes comandos OEM desconocidos** (`04 xx`) a un teclado que funciona para "ver qué hace".
-3. **Nunca envíes CMD 3 (cambiar nivel de seguridad) ni CMD 4 (borrado)**: CS1→CS0 borra todo el chip.
-4. El checksum final puede quedar +1 por la prueba de idempotencia de la herramienta, y **una alarma de "borrado total" puede ser una
-   coincidencia numérica** (el valor esperado coincidió con "página + resto 0xFF"). Comprueba el valor esperado antes de dar por
-   perdida la flash.
-5. Mientras corre el firmware este reescribe su propia flash (estado de luces), así que el checksum cambia entre lecturas: lee
-   y escribe de inmediato, con reintento.
-6. Grabar con un firmware equivocado puede mandar **teclas fantasma** a tu equipo: bloquea la pantalla antes.
+### Help wanted
 
-## Contenido
+Real pin wiring of the indicators and RGB matrix for PCB `130-95102-01`; an SWD dump from another unit of the same model; matrix-known
+SONiX images; reports from other boards ([open an issue using the template](.github/ISSUE_TEMPLATE/report-your-board.yml)).
+See [CONTRIBUTING.md](CONTRIBUTING.md).
 
-- `docs/vendor-driver-protocol.md`: protocolo OEM (feature reports de 64 bytes) recuperado del driver de Windows por análisis estático.
-- `docs/patch-notes.md`: análisis del firmware EK361W (rutina de escaneo, tablas, parches v2-v6) con direcciones y niveles de confianza.
-- `patches/ek361w-patches.json`: **diferencias de bytes** de v3, v4c y v6 respecto a la imagen original del EK361W (con su SHA-256).
-  No se incluyen imágenes de firmware de terceros: obtén la tuya del fabricante y verifica el hash.
-- `tools/pagescan.c`: herramienta de grabación página a página (solo envía CMD 1, 5 y 6). Se compila junto a
-  [SonixFlasherC](https://github.com/SonixQMK/SonixFlasherC) (GPL-3.0); copia el archivo a su `src/` y adapta el Makefile.
-  Rechaza escrituras si el checksum no coincide con el esperado y se detiene ante una firma de borrado total.
-- `tools/*.py`: scripts de desensamblado y de construcción de los parches.
-- `logs/`: ejemplo de una escritura de una sola página y la respuesta ISP del chip.
+Everything here is reverse-engineered and unofficial. You can brick your keyboard. Analysis and much of the code were produced with the help of
+Claude (Anthropic), the same assistant that caused the incident described in the [post-mortem](docs/POSTMORTEM.md). License: GPL-3.0.
 
-## Procedimiento resumido
+---
 
-```bash
-# 1) Entrar al ISP: puentear BOOT a GND y conectar (0c45:7040)  -- o, con un firmware hermano ya cargado:
-sonixflasher -v 0c45/8006 -r hfd -i
-# 2) Informacion del chip y checksum actual
-./pagescan info
-# 3) Escribir un rango de paginas (reintenta leyendo antes el checksum; el firmware lo cambia mientras corre)
-./pagescan --yes --allow-cs-nonzero --allow-other-range --expect-checksum 0xXXXX write-file imagen.bin 235 236
-# 4) Arrancar el firmware (sin escribir nada)
-./pagescan user-mode
-```
+## Español
 
-## Estado y cómo ayudar
+### Síntomas (lo que la gente busca)
 
-Es un trabajo en curso. Ayuda especialmente: (a) el cableado real de los indicadores y de la matriz RGB de esta PCB,
-(b) un volcado de la flash de otra unidad del mismo modelo por SWD, (c) imágenes SONiX equivalentes con mapa de matriz conocido.
+- "teclado no responde después de actualizar el firmware", "teclado brickeado", "teclado SONiX muerto"
+- "restaurar firmware sin copia de seguridad", "firmware original borrado"
+- El teclado aparece como **`0c45:8006`** pero no escribe, no responde a las luces o no confirma los feature reports.
+- Aparece como **`0c45:7040`** (bootloader / "SONiX USB MCU ISP") y no sale de ahí.
+- Tú (o tu agente de IA) mandaste feature reports desconocidos (`04 xx`, escrituras en bloque, scripts de "sonda") para aprender el protocolo y el teclado dejó de funcionar.
 
-Aviso: todo esto es ingeniería inversa sin soporte del fabricante. Puedes dejar tu teclado inutilizable.
-El análisis y gran parte del código se hicieron con ayuda de Claude (Anthropic). Licencia: GPL-3.0 (ver `LICENSE`).
+### ¿Aplica a mi caso? (lista rápida)
+
+- [ ] El ID USB es `0c45:8006` en modo normal o `0c45:7040` en el bootloader de ROM (`ioreg -p IOUSB -l`, `system_profiler SPUSBDataType`, `lsusb`).
+- [ ] El MCU es un SONiX **SN32F24xB** (clase SN32F248B / SN32F240B): mira el marcado del chip o la serigrafía de la PCB.
+- [ ] 64 KB de flash; `pagescan info` indica `SN32F24XB` y nivel de seguridad **CS1**.
+- [ ] La placa tiene un pad **BOOT** accesible (o una combinación de teclas) para forzar el bootloader de ROM.
+- [ ] **No** tienes un volcado del firmware de tu unidad. (Si lo tienes, simplemente escríbelo de vuelta.)
+
+### Ruta de recuperación (TL;DR)
+
+1. **Deja de mandarle cosas al teclado.** Cierra toda app que le hable (software del fabricante, dashboards, tus scripts).
+2. **Entra al ISP de la ROM:** cortocircuita el pad `BOOT` a masa al conectar el USB. Aparece como **`0c45:7040`**. La ROM no se puede brickear con una flash de usuario mala.
+3. **Primero solo lectura:** `pagescan info` (solo CMD 1 y CMD 6). Anota chip, nivel CS y el checksum de toda la ROM.
+4. **Graba un firmware hermano** de la misma familia, página por página, con `pagescan write-file` (solo CMD 5), usando el checksum de toda la ROM como oráculo porque el ISP **no tiene comando de lectura**.
+5. **Vuelve al modo usuario** (`pagescan user-mode`, CMD 7) y prueba con la pantalla bloqueada (un firmware equivocado puede escribir teclas fantasma).
+6. Itera: el escaneo de matriz de un firmware hermano casi nunca coincide con tu PCB. Parchéalo (Cortex-M0 Thumb) o haz un port a SonixQMK. Pasos completos en la [Guía](docs/GUIDE.md).
+7. **Nunca envíes CMD 3 (cambiar nivel de seguridad) ni CMD 4 (borrado).** Bajar de CS1 a CS0 borra todo el chip.
+8. Con un firmware que funciona ya no hace falta puentear: `sonixflasher -v 0c45/8006 -r hfd -i` reentra al ISP.
+
+### Qué funciona (estado)
+
+| Elemento | Estado |
+|---|---|
+| Entrar al ISP de ROM (`0c45:7040`) puenteando `BOOT` | Funciona, repetible |
+| Escritura por páginas con oráculo de checksum (`tools/pagescan.c`) | Funciona |
+| Reentrar al ISP desde un firmware hermano (`sonixflasher -r hfd`) | Funciona (cuelga el build QMK experimental) |
+| Imágenes hermanas probadas: RK918, EK3104, EK308, GM108, EK361W | RK918 y EK3104: luces bien, sin teclas. EK308: teclas fantasma. GM108: escribe y luego avalancha. EK361W: la mejor base |
+| EK361W + parches v3 | Letras, números y teclado numérico |
+| v4c (lectura de fila 0 con protección, P2.15) | Añade `Esc` y F1..F12 |
+| v4 (P2.15 sin protección) | Descartado: avalancha de teclas |
+| v6 (indicadores en P1.13-15) | Construido y grabado; los LED Num/Caps **no** encienden (abierto) |
+| Mapa de luces por tecla de esta PCB | Abierto ([rgb-wiring](docs/rgb-wiring.md)) |
+| Cambio espontáneo de perfil de luces | Abierto ([notas de parches](docs/patch-notes.md)) |
+| Port SonixQMK (`qmk/alnilam/`) | Compila y arranca; teclas y luces **sin verificar**; el reinicio al ISP lo colgaba (arreglo preparado, sin confirmar) |
+| Firmware original | **No recuperable** (no había copia; CS1 impide leer por USB) |
+
+### Reglas
+
+- Haz una copia de la flash **antes** de experimentar. Con CS1 solo SWD (ST-Link + `sonix_dumper`) puede leerla.
+- Nunca mandes comandos OEM desconocidos (`04 xx`) a un teclado que funciona "para ver qué hace".
+- Nunca envíes CMD 3 ni CMD 4 al ISP.
+- No se incluyen imágenes de firmware de terceros ni binarios del fabricante.
+
+### Documentación
+
+[Guía general](docs/GUIDE.md) · [Post-mortem (en inglés)](docs/POSTMORTEM.md) · [Prompts para tu agente de IA](docs/AI-PROMPTS.md) ·
+[Protocolo de luces para apps](docs/DASHBOARD-INTEGRATION.md) · [Cómo ayudar](CONTRIBUTING.md)
+
+Todo es ingeniería inversa sin soporte del fabricante; puedes dejar tu teclado inutilizable. El análisis y gran parte del código se hicieron con ayuda de
+Claude (Anthropic). Licencia: GPL-3.0.

@@ -1,0 +1,59 @@
+name: Report your board
+description: Share a SONiX SN32F24xB board and what worked or failed
+title: "[board] <brand model>"
+labels: ["board-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks. Do not paste serial numbers or personal identifiers. Do not attach firmware binaries or vendor installers; give SHA-256 hashes and source links instead.
+  - type: input
+    id: ids
+    attributes:
+      label: USB VID:PID (normal mode and ROM bootloader)
+      placeholder: "0c45:8006 normal, 0c45:7040 ISP"
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Keyboard brand and model
+    validations:
+      required: true
+  - type: input
+    id: pcb
+    attributes:
+      label: PCB print
+      placeholder: "e.g. 130-95102-01 REV:01 2020/07/20"
+  - type: input
+    id: mcu
+    attributes:
+      label: MCU marking
+      placeholder: "SN32F248B / SN32F240B / other"
+  - type: textarea
+    id: info
+    attributes:
+      label: "`pagescan info` or `sonixflasher -i` output"
+      render: text
+  - type: textarea
+    id: boot
+    attributes:
+      label: How you entered the ISP (BOOT pad location, key combo, software reset)
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you flashed or tried, and the result
+      description: Sibling image name and source, keys, lights, ghost keys, indicators.
+    validations:
+      required: true
+  - type: textarea
+    id: matrix
+    attributes:
+      label: Matrix pins and polarity, if known
+  - type: checkboxes
+    id: safety
+    attributes:
+      label: Checks
+      options:
+        - label: I did not send ISP CMD 3 or CMD 4.
+        - label: I removed serial numbers and personal data from what I pasted.

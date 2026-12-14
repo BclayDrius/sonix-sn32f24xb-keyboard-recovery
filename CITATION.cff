@@ -1,0 +1,21 @@
+cff-version: 1.2.0
+message: "If you use this recovery method or documentation, please cite it as below."
+title: "SONiX SN32F24XB bricked keyboard recovery (0c45:8006 / 0c45:7040)"
+type: software
+abstract: >-
+  Documentation and tools to recover a SONiX SN32F24XB keyboard without a firmware backup
+  and without SWD: mask-ROM ISP entry, page-by-page flashing verified with the whole-ROM
+  checksum oracle, sibling firmwares and matrix patching. Includes a post-mortem of how an
+  AI assistant bricked the keyboard.
+authors:
+  - name: "sonix-sn32f24xb-keyboard-recovery contributors"
+repository-code: "https://github.com/BclayDrius/sonix-sn32f24xb-keyboard-recovery"
+license: GPL-3.0-only
+date-released: 2026-12-14
+keywords:
+  - SONiX
+  - SN32F24XB
+  - keyboard recovery
+  - ISP
+  - firmware
+  - SonixQMK

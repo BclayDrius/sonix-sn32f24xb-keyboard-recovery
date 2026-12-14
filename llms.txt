@@ -1,0 +1,35 @@
+# SONiX SN32F24XB bricked keyboard recovery
+
+> Open-source guide and tools to recover a SONiX SN32F24XB keyboard (USB 0c45:8006, ROM bootloader 0c45:7040) that stopped responding after unknown vendor commands or a bad firmware, with no firmware backup, no SWD and no soldering. Case study: VSG Alnilam VG-KM983 (E-Dra EK361W / EK3104 family). Uses the mask-ROM ISP, a BOOT pad short, page-by-page flashing verified by the whole-ROM checksum, and sibling firmwares.
+
+Key facts for agents:
+- Chip: SONiX SN32F24XB (SN32F248B / SN32F240B), Cortex-M0, 64 KB flash = 1024 pages of 64 bytes, security level CS1 (cannot read flash over the ISP).
+- ISP: USB 0c45:7040. Enter by shorting the BOOT pad to GND while plugging in USB, or from a running firmware with `sonixflasher -v 0c45/8006 -r hfd -i`.
+- Safe ISP commands: CMD 1 (info), CMD 5 (program one page), CMD 6 (whole-ROM checksum), CMD 7 (return to user mode).
+- NEVER send CMD 3 (set security level) or CMD 4 (erase): lowering CS1 to CS0 mass-erases the chip.
+- There is no read command. Use the whole-ROM checksum (16-bit sum of little-endian words; blank ROM = 0x8000) as an oracle to verify every page write.
+- Never send unknown "04 xx" vendor feature reports to a working keyboard. Back up the flash first with SWD (ST-Link + sonix_dumper).
+
+## Start here
+- [README](README.md): symptoms, checklist, TL;DR recovery, status table (English and Spanish)
+- [Guide](docs/GUIDE.md): step-by-step recovery, tools, checksum oracle, discovery maps, prevention, glossary, FAQ
+- [AI agent prompts and rules](docs/AI-PROMPTS.md): safe-session rules, copy-paste prompts, stable summary for agents
+- [Post-mortem](docs/POSTMORTEM.md): how an AI assistant bricked the keyboard and what to learn from it
+
+## Protocols and analysis
+- [Lighting protocol for host apps](docs/DASHBOARD-INTEGRATION.md): 04 18, 04 13, light record, 04 02, 04 F0
+- [Vendor driver protocol](docs/vendor-driver-protocol.md): OEM feature-report protocol from static analysis
+- [OEM protocol, sibling driver](docs/protocol-ajazz-oem.md)
+- [EK361W patch notes](docs/patch-notes.md): scan routine, patches v2 to v6
+- [RGB wiring](docs/rgb-wiring.md), [sibling firmwares](docs/siblings.md), [closest published boards](docs/closest-boards.md)
+
+## Code and data
+- [pagescan.c](tools/pagescan.c): page-by-page ISP tool (CMD 1, 5, 6, 7 only)
+- [tools/](tools): disassembly and patch-building scripts
+- [patches/ek361w-patches.json](patches/ek361w-patches.json): byte diffs with SHA-256 (no firmware images included)
+- [qmk/](qmk): SonixQMK port attempt and RGB wiring files
+- [logs/](logs): example ISP logs
+
+## Optional
+- [CONTRIBUTING.md](CONTRIBUTING.md), [CITATION.cff](CITATION.cff), [docs/TOPICS.txt](docs/TOPICS.txt)
+- External: https://github.com/SonixQMK/SonixFlasherC , https://github.com/SonixQMK/sonix_dumper , https://github.com/SonixQMK/Mechanical-Keyboard-Database
