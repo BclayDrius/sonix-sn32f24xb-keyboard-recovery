@@ -1,0 +1,22 @@
+==== pagescan info record ====
+utc: 2026-12-13T23:50:10Z
+usb: 0c45:7040
+chip: SN32F24XB
+pages: 1024 (64 KB, sfc table)
+cs_word: 0x5a5a (bytes[14..15] = 5a 5a) CS1
+checksum_1: 0x6771 (raw u32 at +8: 0x00006771)
+checksum_2: 0x6771 (raw u32 at +8: 0x00006771)
+checksum_stable: yes
+fw_replies_identical: yes
+get_fw_version_reply_1:
+  00: 01aa5500 fafafafa 20030000 00005a5a
+  10: 00000000 00000000 00000000 00000000
+  20: 00000000 00000000 00000000 00000000
+  30: 00000000 00000000 00000000 00000000
+get_fw_version_reply_2:
+  00: 01aa5500 fafafafa 20030000 00005a5a
+  10: 00000000 00000000 00000000 00000000
+  20: 00000000 00000000 00000000 00000000
+  30: 00000000 00000000 00000000 00000000
+status: OK
+
